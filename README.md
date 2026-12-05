@@ -45,21 +45,30 @@ cargo run
 curl http://127.0.0.1:8080/
 ```
 
+## Connection tracking
+
+Each backend keeps a live `active_connections` count. Selection returns a
+`BackendLease` rather than a bare address: creating the lease increments the
+chosen backend's count, and dropping it decrements the count. Because `Drop`
+runs on every exit path (normal completion, an early `?` return on a failed
+upstream connect, or task cancellation), a slot can never leak. This count is
+the input a least-connections strategy will read next.
+
 ## Project layout
 
-| File            | Responsibility                                        |
-| --------------- | ----------------------------------------------------- |
-| `src/main.rs`   | Entry point: load config, build pool, run the proxy.  |
-| `src/config.rs` | Parse and validate the TOML config.                   |
-| `src/backend.rs`| Backend pool and the `Strategy` selection trait.      |
-| `src/proxy.rs`  | Accept connections and splice bytes to a backend.     |
+| File            | Responsibility                                                   |
+| --------------- | ---------------------------------------------------------------- |
+| `src/main.rs`   | Entry point: load config, build pool, run the proxy.             |
+| `src/config.rs` | Parse and validate the TOML config.                              |
+| `src/backend.rs`| Backends, connection counts, `BackendLease`, selection strategy. |
+| `src/proxy.rs`  | Accept connections and splice bytes to a backend.                |
 
 ## Roadmap
 
 Planned features to layer on top of this base:
 
+- [ ] More strategies: **least-connections** (counts already tracked), weighted round-robin, IP hash
 - [ ] Active health checks (drop/restore backends automatically)
-- [ ] More strategies: weighted round-robin, least-connections, IP hash
 - [ ] Layer 7 (HTTP) awareness: path/host routing, headers
 - [ ] Connection limits, timeouts, and graceful backend draining
 - [ ] Metrics endpoint (requests, active connections, per-backend stats)

@@ -1,0 +1,11 @@
+# RsLb configuration.
+
+# Address RsLb accepts client connections on.
+listen = "127.0.0.1:8080"
+
+# Backend servers to balance across. Add or remove entries as needed.
+backends = [
+    "127.0.0.1:9001",
+    "127.0.0.1:9002",
+    "127.0.0.1:9003",
+]

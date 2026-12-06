@@ -60,7 +60,9 @@ the input a least-connections strategy will read next.
 | --------------- | ---------------------------------------------------------------- |
 | `src/main.rs`   | Entry point: load config, build pool, run the proxy.             |
 | `src/config.rs` | Parse and validate the TOML config.                              |
-| `src/backend.rs`| Backends, connection counts, `BackendLease`, selection strategy. |
+| `src/backend.rs`| `Backend` (address + connection count) and `Pool`.               |
+| `src/backend/lease.rs` | `BackendLease`: RAII `+1` on create, `-1` on drop.        |
+| `src/backend/strategy.rs` | `Strategy` trait and `RoundRobin`.                     |
 | `src/proxy.rs`  | Accept connections and splice bytes to a backend.                |
 
 ## Roadmap

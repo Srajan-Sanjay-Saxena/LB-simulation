@@ -1,24 +1,20 @@
 //! RsLb: a load balancer in Rust.
 //!
-//! Basic version: a Layer 4 (TCP) round-robin reverse proxy. Reads a TOML
-//! config for the listen address and backend list, then forwards every
-//! connection to a backend chosen in round-robin order.
-//!
-//! Usage:
-//!     rslb [path/to/config.toml]
-//!
-//! The config path defaults to `config.toml` in the working directory.
+//! Basic version: a Layer 4 (TCP) round-robin reverse proxy. The listen
+//! address and backends are hardcoded below for now.
 
 mod backend;
-mod config;
 mod proxy;
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Result;
 
-use crate::backend::Pool;
-use crate::config::Config;
+use crate::backend::{Pool, RoundRobin};
+
+const LISTEN: &str = "127.0.0.1:8080";
+const BACKENDS: [&str; 3] = ["127.0.0.1:9001", "127.0.0.1:9002", "127.0.0.1:9003"];
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -30,15 +26,17 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let config_path = std::env::args().nth(1).unwrap_or_else(|| "config.toml".into());
-    let config = Config::load(&config_path)?;
-    tracing::info!(path = %config_path, "config loaded");
+    let listen: SocketAddr = LISTEN.parse()?;
+    let backends = BACKENDS
+        .iter()
+        .map(|addr| addr.parse())
+        .collect::<Result<Vec<SocketAddr>, _>>()?;
 
-    let pool = Arc::new(Pool::new(config.backends));
+    let pool = Arc::new(Pool::new(backends, RoundRobin::default()));
 
     // Serve until Ctrl-C.
     tokio::select! {
-        result = proxy::run(config.listen, pool) => result?,
+        result = proxy::run(listen, pool) => result?,
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("shutdown signal received, stopping");
         }

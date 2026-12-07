@@ -12,10 +12,13 @@ use anyhow::{Context, Result};
 use tokio::io;
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::backend::Pool;
+use crate::backend::{Pool, Strategy};
 
 /// Bind the listen socket and serve connections until the process is stopped.
-pub async fn run(listen: std::net::SocketAddr, pool: Arc<Pool>) -> Result<()> {
+pub async fn run<S: Strategy + 'static>(
+    listen: std::net::SocketAddr,
+    pool: Arc<Pool<S>>,
+) -> Result<()> {
     let listener = TcpListener::bind(listen)
         .await
         .with_context(|| format!("binding listen address {listen}"))?;
@@ -42,18 +45,13 @@ pub async fn run(listen: std::net::SocketAddr, pool: Arc<Pool>) -> Result<()> {
 }
 
 /// Forward a single client connection to a chosen backend.
-async fn handle_connection(
+async fn handle_connection<S: Strategy>(
     mut client: TcpStream,
     peer: std::net::SocketAddr,
-    pool: Arc<Pool>,
+    pool: Arc<Pool<S>>,
 ) -> Result<()> {
-    // The lease reserves a connection slot on the chosen backend. It lives
-    // until the end of this function, so the backend's connection count is
-    // released automatically on every exit path, including the `?` early
-    // returns below and task cancellation.
-    let lease = pool.acquire().context("no backend available")?;
-    let backend_addr = lease.address();
-    tracing::debug!(%peer, %backend_addr, active = lease.active_connections(), "routing connection");
+    let backend_addr = pool.next().context("no backend available")?;
+    tracing::debug!(%peer, %backend_addr, "routing connection");
 
     let mut backend = TcpStream::connect(backend_addr)
         .await

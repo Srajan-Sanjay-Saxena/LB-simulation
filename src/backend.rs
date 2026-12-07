@@ -1,24 +1,16 @@
 //! Backends and the pool that hands them out.
 //!
-//! - [`Backend`]: one upstream server and its live connection count.
+//! - [`Backend`]: one upstream server.
 //! - [`Pool`]: all backends plus the selection strategy.
-//! - [`lease`]: the RAII [`BackendLease`] that keeps connection counts correct.
 //! - [`strategy`]: the [`Strategy`] trait and its implementations.
 
-mod lease;
 mod strategy;
 
-use std::net::SocketAddr;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::atomic::AtomicUsize};
 
-pub use lease::BackendLease;
-use strategy::{RoundRobin, Strategy};
+pub use strategy::{LeastConnection, RoundRobin, Strategy};
 
-/// A single backend server and its live connection count.
-///
-/// The counter is private to the `backend` module. Only [`BackendLease`]
-/// changes it, which keeps the count equal to the number of live leases.
+/// A single backend server.
 #[derive(Debug)]
 pub struct Backend {
     address: SocketAddr,
@@ -28,50 +20,37 @@ pub struct Backend {
 impl Backend {
     fn new(address: SocketAddr) -> Self {
         Self {
-            address,
+            address: address,
             active_connections: AtomicUsize::new(0),
         }
     }
-
-    /// Address RsLb forwards to for this backend.
-    pub fn address(&self) -> SocketAddr {
-        self.address
-    }
-
-    /// Connections RsLb currently has open to this backend.
-    pub fn active_connections(&self) -> usize {
-        self.active_connections.load(Ordering::Relaxed)
-    }
 }
 
-/// A set of backends plus the strategy that chooses between them.
+/// A set of backends plus the strategy `S` that chooses between them.
+///
+/// The strategy is a type parameter, so each pool is compiled for one
+/// strategy and `pick` is a direct call, not a dynamic dispatch.
 #[derive(Debug)]
-pub struct Pool {
-    backends: Vec<Arc<Backend>>,
-    strategy: RoundRobin,
+pub struct Pool<S> {
+    backends: Vec<Backend>,
+    strategy: S,
 }
 
-impl Pool {
-    /// Build a pool from the configured backend addresses.
-    pub fn new(addresses: Vec<SocketAddr>) -> Self {
-        let backends = addresses
-            .into_iter()
-            .map(|addr| Arc::new(Backend::new(addr)))
-            .collect();
+impl<S: Strategy> Pool<S> {
+    /// Build a pool from the backend addresses and the strategy to use.
+    pub fn new(addresses: Vec<SocketAddr>, strategy: S) -> Self {
         Self {
-            backends,
-            strategy: RoundRobin::default(),
+            backends: addresses.into_iter().map(Backend::new).collect(),
+            strategy,
         }
     }
 
-    /// Reserve a backend for the next connection.
+    /// Pick the backend address for the next connection.
     ///
-    /// Returns a lease that counts the connection until it is dropped.
-    /// Returns `None` only when the pool is empty, which config validation
-    /// already rules out.
-    pub fn acquire(&self) -> Option<BackendLease> {
+    /// Returns `None` only when the pool is empty.
+    pub fn next(&self) -> Option<SocketAddr> {
         let index = self.strategy.pick(&self.backends)?;
-        Some(BackendLease::new(Arc::clone(&self.backends[index])))
+        Some(self.backends[index].address)
     }
 
     /// Number of backends in the pool.
@@ -83,6 +62,7 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     fn addrs(n: usize) -> Vec<SocketAddr> {
         (0..n)
@@ -91,16 +71,29 @@ mod tests {
     }
 
     #[test]
-    fn acquire_follows_strategy_order() {
-        let pool = Pool::new(addrs(3));
-        let picked: Vec<_> = (0..4).map(|_| pool.acquire().unwrap().address()).collect();
+    fn next_follows_strategy_order() {
+        let pool = Pool::new(addrs(3), RoundRobin::default());
+        let picked: Vec<_> = (0..4).map(|_| pool.next().unwrap()).collect();
         let expected = addrs(3);
-        assert_eq!(picked, vec![expected[0], expected[1], expected[2], expected[0]]);
+        assert_eq!(
+            picked,
+            vec![expected[0], expected[1], expected[2], expected[0]]
+        );
     }
 
     #[test]
-    fn empty_pool_acquires_nothing() {
-        let pool = Pool::new(vec![]);
-        assert!(pool.acquire().is_none());
+    fn empty_pool_picks_nothing() {
+        let pool = Pool::new(vec![], RoundRobin::default());
+        assert!(pool.next().is_none());
+    }
+
+    #[test]
+    fn pool_with_least_connection_returns_least_loaded_address() {
+        let pool = Pool::new(addrs(3), LeastConnection);
+        pool.backends[0].active_connections.store(4, Ordering::Relaxed);
+        pool.backends[1].active_connections.store(1, Ordering::Relaxed);
+        pool.backends[2].active_connections.store(3, Ordering::Relaxed);
+
+        assert_eq!(pool.next(), Some(addrs(3)[1]));
     }
 }

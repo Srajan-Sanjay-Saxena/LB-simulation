@@ -22,6 +22,24 @@ Set log verbosity with `RUST_LOG` (e.g. `RUST_LOG=debug cargo run`).
 For now the listen address and backends are constants at the top of
 `src/main.rs`.
 
+## Strategies
+
+`Pool<S>` is generic over the selection strategy, which is passed in when the
+pool is built:
+
+```rust
+let pool = Pool::new(backends, RoundRobin::default());
+let pool = Pool::new(backends, LeastConnection);
+```
+
+| Strategy          | Picks                                                        |
+| ----------------- | ------------------------------------------------------------ |
+| `RoundRobin`      | Backends in order, wrapping around. Used by `main.rs`.       |
+| `LeastConnection` | The backend with the fewest active connections; ties go to the first backend. |
+
+`LeastConnection` is implemented and tested, but the proxy does not update
+connection counts yet, so it would always pick the first backend in live use.
+
 ## Try it locally
 
 Start a couple of backends in separate terminals, then point a client at RsLb:
@@ -43,15 +61,16 @@ curl http://127.0.0.1:8080/
 | File            | Responsibility                                                   |
 | --------------- | ---------------------------------------------------------------- |
 | `src/main.rs`   | Entry point: build the pool, run the proxy.             |
-| `src/backend.rs`| `Backend` and `Pool`.                                            |
-| `src/backend/strategy.rs` | `Strategy` trait and `RoundRobin`.                     |
+| `src/backend.rs`| `Backend` and the generic `Pool<S>`.                             |
+| `src/backend/strategy.rs` | `Strategy` trait, `RoundRobin`, `LeastConnection`.     |
 | `src/proxy.rs`  | Accept connections and splice bytes to a backend.                |
 
 ## Roadmap
 
 Planned features to layer on top of this base:
 
-- [ ] More strategies: least-connections, weighted round-robin, IP hash
+- [x] Least-connections strategy (needs live connection counting)
+- [ ] More strategies: weighted round-robin, IP hash
 - [ ] Active health checks (drop/restore backends automatically)
 - [ ] Layer 7 (HTTP) awareness: path/host routing, headers
 - [ ] Connection limits, timeouts, and graceful backend draining

@@ -1,74 +1,39 @@
-//! The TCP reverse proxy.
-//!
-//! RsLb listens on one address, and for every incoming connection it picks a
-//! backend from the [`Pool`] and splices bytes between client and backend in
-//! both directions until either side closes. This is a Layer 4 proxy: it does
-//! not inspect or parse the application protocol, which keeps the basic
-//! version simple and protocol-agnostic.
+//! Accept loop: listens on one address and hands every client connection to
+//! the [`LoadBalancer`].
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use tokio::io;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 
-use crate::backend::{Pool, Strategy};
+use crate::backend::Strategy;
+use crate::balancer::LoadBalancer;
 
 /// Bind the listen socket and serve connections until the process is stopped.
 pub async fn run<S: Strategy + 'static>(
-    listen: std::net::SocketAddr,
-    pool: Arc<Pool<S>>,
+    listen: SocketAddr,
+    lb: Arc<LoadBalancer<S>>,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen)
         .await
         .with_context(|| format!("binding listen address {listen}"))?;
-    tracing::info!(%listen, backends = pool.len(), "RsLb listening");
+    tracing::info!(%listen, backends = lb.backend_count(), "RsLb listening");
 
     loop {
         let (client, peer) = match listener.accept().await {
             Ok(conn) => conn,
             Err(err) => {
-                // A single accept failure (e.g. fd limit) should not kill the
-                // whole load balancer; log and keep serving.
                 tracing::warn!(error = %err, "accept failed");
                 continue;
             }
         };
 
-        let pool = Arc::clone(&pool);
+        let lb = Arc::clone(&lb);
         tokio::spawn(async move {
-            if let Err(err) = handle_connection(client, peer, pool).await {
+            if let Err(err) = lb.handle(client).await {
                 tracing::warn!(%peer, error = %err, "connection error");
             }
         });
     }
-}
-
-/// Forward a single client connection to a chosen backend.
-async fn handle_connection<S: Strategy>(
-    mut client: TcpStream,
-    peer: std::net::SocketAddr,
-    pool: Arc<Pool<S>>,
-) -> Result<()> {
-    let backend_addr = pool.next().context("no backend available")?;
-    tracing::debug!(%peer, %backend_addr, "routing connection");
-
-    let mut backend = TcpStream::connect(backend_addr)
-        .await
-        .with_context(|| format!("connecting to backend {backend_addr}"))?;
-
-    // Splice both directions concurrently until EOF on either side.
-    let (from_client, from_backend) =
-        io::copy_bidirectional(&mut client, &mut backend)
-            .await
-            .context("proxying data")?;
-
-    tracing::debug!(
-        %peer,
-        %backend_addr,
-        bytes_to_backend = from_client,
-        bytes_to_client = from_backend,
-        "connection closed"
-    );
-    Ok(())
 }
